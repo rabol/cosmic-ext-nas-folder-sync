@@ -9,20 +9,75 @@ the shares are accessed in userspace via libsmbclient and libnfs.
 - **On-demand sync** *(next phase)*: list everything, download a file only when it is
   opened, and evict local copies that have not been used for N days.
 
+## Requirements
+
+**To build**
+
+- Rust 1.85 or newer (`rustup` or your distribution's `rust`/`cargo`) and a C compiler
+- [`just`](https://github.com/casey/just)
+- `pkg-config`, `libxkbcommon`, `fontconfig`, `freetype`, `expat` (for libcosmic)
+- `libsmbclient` (SMB) and `libnfs` **6.0 or newer** (NFS), with development headers
+
+| Distribution        | Install command |
+|---------------------|-----------------|
+| Arch Linux          | `sudo pacman -S --needed base-devel rust just pkgconf libxkbcommon fontconfig freetype2 expat smbclient libnfs fuse3` |
+| Fedora              | `sudo dnf install gcc rust cargo just pkgconf-pkg-config libxkbcommon-devel fontconfig-devel freetype-devel expat-devel libsmbclient-devel libnfs-devel fuse3-devel` |
+| Debian / Ubuntu / Pop!_OS | `sudo apt install build-essential cargo just pkg-config libxkbcommon-dev libfontconfig-dev libfreetype-dev libexpat1-dev libsmbclient-dev libnfs-dev libfuse3-dev` |
+
+`fuse3` is not used yet; it will be needed for on-demand sync.
+
+> **NFS needs libnfs 6.0+.** Check with `pkg-config --modversion libnfs` (libnfs 6.x
+> reports `16.x`, 7.x reports `17.x`). Older releases, such as Ubuntu/Pop!_OS 24.04
+> (libnfs 5), are not supported for NFS yet; SMB works everywhere.
+
+**To run**
+
+- A COSMIC desktop (any Wayland desktop works, but the app follows COSMIC's look)
+- A Secret Service keyring for SMB passwords: `oo7-daemon`, `gnome-keyring` or KeePassXC
+  with Secret Service enabled
+- `xdg-desktop-portal-cosmic` (or another portal) for the folder picker
+- systemd user session (for the background service)
+
 ## Install
 
-Requires `libsmbclient` (samba) and `libnfs`, plus a Rust toolchain and `just`.
-
 ```sh
-just install      # builds and installs into ~/.local, enables the user service
-just uninstall
+git clone https://github.com/rabol/cosmic-ext-nas-folder-sync.git
+cd cosmic-ext-nas-folder-sync
+just install
 ```
 
-Then open **NAS Folder Sync**, add a NAS share, and add a sync folder. Synced folders can be
-pinned to the COSMIC Files sidebar.
+This builds a release version and installs, for the current user only (no root):
 
-For development: `just run` (app; it starts the service from the build folder if needed),
-`just run-daemon` (service in the foreground with debug logs), `just test`.
+| File | Installed to |
+|------|--------------|
+| `nas-folder-syncd`, `cosmic-ext-nas-folder-sync` | `~/.local/bin` |
+| desktop entry, icon | `~/.local/share/applications`, `~/.local/share/icons` |
+| D-Bus activation file | `~/.local/share/dbus-1/services` |
+| systemd user unit (enabled and started) | `~/.config/systemd/user/nas-folder-syncd.service` |
+
+Make sure `~/.local/bin` is on your `PATH`.
+
+Then open **NAS Folder Sync** from the app library:
+
+1. **NAS shares → Add NAS share**: server (e.g. `192.168.1.10`), share name, user name and
+   password; use **Test connection**. NFS: server and export path (`nas:2049` pins a port).
+2. **Sync folders → Add sync folder**: pick the share, **Browse…** to the NAS folder, and
+   choose the folder on this computer (default `~/NAS/<name>`; it is created for you).
+   Do not choose a folder where the same share is already mounted.
+
+**Update:** `git pull && just install`. **Remove:** `just uninstall` (settings in
+`~/.config/nas-folder-sync` and sync state in `~/.local/share/nas-folder-sync` are kept;
+delete them for a clean slate).
+
+## Development
+
+```sh
+just run          # build the service and run the app; the app starts the service if needed
+just run-daemon   # run the service in the foreground with debug logs
+just test         # unit and engine tests
+```
+
+The service logs to the journal when installed: `journalctl --user -u nas-folder-syncd -f`.
 
 ## How syncing behaves
 

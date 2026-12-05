@@ -117,6 +117,8 @@ pub struct App {
     pub(crate) config_error: Option<String>,
     bus: Option<zbus::Connection>,
     fetching: bool,
+    /// We already tried starting the service once on our own.
+    auto_started: bool,
     pub(crate) daemon_up: Option<bool>,
     pub(crate) daemon_version: String,
     pub(crate) statuses: HashMap<Uuid, PairStatus>,
@@ -337,6 +339,7 @@ impl Application for App {
             config_error,
             bus: None,
             fetching: false,
+            auto_started: false,
             daemon_up: None,
             daemon_version: String::new(),
             statuses: HashMap::new(),
@@ -394,6 +397,7 @@ impl Application for App {
                     } else {
                         "Add NAS share"
                     })
+                    .footer(pages::form_footer(f.error.as_deref(), Message::SaveShare))
             }
             Drawer::Pair(f) => {
                 context_drawer::context_drawer(pages::pair_form(self, f), Message::CloseDrawer)
@@ -402,6 +406,7 @@ impl Application for App {
                     } else {
                         "Add sync folder"
                     })
+                    .footer(pages::form_footer(f.error.as_deref(), Message::SavePair))
             }
             Drawer::About => context_drawer::about(
                 &self.about,
@@ -503,6 +508,14 @@ impl Application for App {
             Message::Snapshot(snap) => {
                 self.fetching = false;
                 self.daemon_up = Some(snap.is_some());
+                if snap.is_none() && !self.auto_started {
+                    // Not running: start it once automatically. If that fails the banner
+                    // with a Start button stays visible.
+                    self.auto_started = true;
+                    return cosmic::task::future(async {
+                        Message::DaemonCall(daemon::start().await)
+                    });
+                }
                 if let Some(s) = snap {
                     self.statuses = s
                         .statuses
@@ -518,8 +531,11 @@ impl Application for App {
                 return cosmic::task::future(async { Message::DaemonCall(daemon::start().await) });
             }
             Message::DaemonCall(r) => {
-                if let Err(e) = r {
-                    self.error = Some(e);
+                match r {
+                    // The service is simply not running; the banner already says so.
+                    Err(e) if daemon::is_not_running(&e) => self.daemon_up = Some(false),
+                    Err(e) => self.error = Some(e),
+                    Ok(()) => {}
                 }
                 return self.fetch();
             }
@@ -672,6 +688,7 @@ impl Application for App {
                 let pair = match f.to_pair(&shares) {
                     Ok(p) => p,
                     Err(e) => {
+                        tracing::warn!("sync folder not saved: {e}");
                         f.error = Some(e);
                         return Task::none();
                     }
@@ -685,6 +702,7 @@ impl Application for App {
                     None => next.pairs.push(pair.clone()),
                 }
                 if let Err(e) = next.validate() {
+                    tracing::warn!("sync folder not saved: {e:#}");
                     if let Some(f) = self.pair_form() {
                         f.error = Some(format!("{e:#}"));
                     }
@@ -693,6 +711,7 @@ impl Application for App {
                 if old_pair.is_none()
                     && let Err(e) = std::fs::create_dir_all(&pair.local_path)
                 {
+                    tracing::warn!("sync folder not saved: {e}");
                     if let Some(f) = self.pair_form() {
                         f.error = Some(format!(
                             "Could not create {}: {e}",

@@ -54,6 +54,33 @@ fn encode_path(path: &str) -> String {
     out
 }
 
+/// Characters SMB servers reject in file names.
+const ILLEGAL: &[char] = &['\\', ':', '*', '?', '"', '<', '>', '|'];
+
+/// Turn the bare EINVAL servers return for bad names into an explanation.
+fn explain(path: &str, e: io::Error) -> io::Error {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = name
+        .strip_prefix(crate::ignore::TEMP_PREFIX)
+        .unwrap_or(name);
+    let bad: String = name.chars().filter(|c| ILLEGAL.contains(c)).collect();
+    if e.kind() == io::ErrorKind::InvalidInput && !bad.is_empty() {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("“{name}” contains characters not allowed on the NAS ({bad})"),
+        )
+    } else if e.kind() == io::ErrorKind::InvalidInput
+        && (name.ends_with(' ') || name.ends_with('.'))
+    {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("“{name}” ends with a space or dot, which the NAS does not allow"),
+        )
+    } else {
+        e
+    }
+}
+
 fn secs(t: std::time::SystemTime) -> i64 {
     match t.duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_secs() as i64,
@@ -171,7 +198,7 @@ impl RemoteFs for SmbRemote {
                     .truncate(true)
                     .mode(0o644),
             )
-            .map_err(to_io)?;
+            .map_err(|e| explain(path, to_io(e)))?;
         copy_large(src, &mut file)
     }
 
@@ -179,7 +206,7 @@ impl RemoteFs for SmbRemote {
         let _g = guard();
         self.client
             .mkdir(encode_path(path), SmbMode::from(0o755))
-            .map_err(to_io)
+            .map_err(|e| explain(path, to_io(e)))
     }
 
     fn remove_file(&mut self, path: &str) -> io::Result<()> {
@@ -193,6 +220,7 @@ impl RemoteFs for SmbRemote {
     }
 
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+        let target = to.to_string();
         let (from, to) = (encode_path(from), encode_path(to));
         let _g = guard();
         match self.client.rename(from.clone(), to.clone()) {
@@ -200,7 +228,9 @@ impl RemoteFs for SmbRemote {
             Err(_) => {
                 // Some servers refuse to rename over an existing file.
                 let _ = self.client.unlink(to.clone());
-                self.client.rename(from, to).map_err(to_io)
+                self.client
+                    .rename(from, to)
+                    .map_err(|e| explain(&target, to_io(e)))
             }
         }
     }

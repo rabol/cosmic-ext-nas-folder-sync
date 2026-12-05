@@ -6,6 +6,8 @@
 //! # SMB: host/share[/folder], credentials optional
 //! NAS_SYNC_TEST_SMB=nas.local/scratch NAS_SYNC_TEST_SMB_USER=me NAS_SYNC_TEST_SMB_PASS=secret \
 //!     cargo test -p nas-sync-core --test live_share -- --nocapture
+//! # or take user/password/domain from a mount.cifs credentials file
+//! NAS_SYNC_TEST_SMB=nas.local/scratch NAS_SYNC_TEST_SMB_CREDENTIALS=~/.smbcredentials …
 //! ```
 //!
 //! Everything happens inside a fresh `nas-sync-test-<uuid>` folder on the share, which is
@@ -19,6 +21,22 @@ use nas_sync_core::remote::{self, RemoteFs};
 use nas_sync_core::state::{Resolution, StateDb};
 use nas_sync_core::sync::{Engine, Progress, Report};
 use uuid::Uuid;
+
+/// `username=`, `password=`, `domain=` lines of a mount.cifs credentials file.
+fn cifs_credentials() -> Option<(String, String, String)> {
+    let path = std::env::var("NAS_SYNC_TEST_SMB_CREDENTIALS").ok()?;
+    let text = std::fs::read_to_string(path).expect("reading the credentials file");
+    let (mut user, mut pass, mut domain) = (String::new(), String::new(), String::new());
+    for line in text.lines() {
+        match line.trim().split_once('=') {
+            Some(("username" | "user", v)) => user = v.trim().into(),
+            Some(("password" | "pass", v)) => pass = v.trim().into(),
+            Some(("domain" | "workgroup", v)) => domain = v.trim().into(),
+            _ => {}
+        }
+    }
+    Some((user, pass, domain))
+}
 
 fn share_from_env() -> Option<Share> {
     if let Ok(spec) = std::env::var("NAS_SYNC_TEST_NFS") {
@@ -41,15 +59,22 @@ fn share_from_env() -> Option<Share> {
         });
     }
     if let Ok(spec) = std::env::var("NAS_SYNC_TEST_SMB") {
-        let (server, share) = spec.split_once('/')?;
+        let (server, share) = spec.trim_start_matches('/').split_once('/')?;
+        let (username, workgroup) = match cifs_credentials() {
+            Some((u, _, d)) => (u, d),
+            None => (
+                std::env::var("NAS_SYNC_TEST_SMB_USER").unwrap_or_default(),
+                String::new(),
+            ),
+        };
         return Some(Share {
             id: Uuid::new_v4(),
             name: "test".into(),
             protocol: Protocol::Smb {
                 server: server.into(),
                 share: share.into(),
-                username: std::env::var("NAS_SYNC_TEST_SMB_USER").unwrap_or_default(),
-                workgroup: String::new(),
+                username,
+                workgroup,
             },
         });
     }
@@ -57,7 +82,9 @@ fn share_from_env() -> Option<Share> {
 }
 
 fn connect(share: &Share) -> Box<dyn RemoteFs> {
-    let pw = std::env::var("NAS_SYNC_TEST_SMB_PASS").ok();
+    let pw = cifs_credentials()
+        .map(|(_, p, _)| p)
+        .or_else(|| std::env::var("NAS_SYNC_TEST_SMB_PASS").ok());
     remote::connect(share, pw.as_deref()).expect("connect")
 }
 
@@ -97,6 +124,17 @@ fn live_roundtrip() {
     let mut db = StateDb::open_in_memory().unwrap();
     let mut r = connect(&share);
     let root = pair.remote_root();
+    // Remove the test folder even if an assertion fails.
+    struct Cleanup(Share, String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let mut r = connect(&self.0);
+            if r.stat(&self.1).ok().flatten().is_some() {
+                remove_tree(r.as_mut(), &self.1);
+            }
+        }
+    }
+    let _cleanup = Cleanup(share.clone(), folder.clone());
 
     let sync = |r: &mut dyn RemoteFs, db: &mut StateDb| -> Report {
         let cancel = AtomicBool::new(false);
@@ -110,7 +148,7 @@ fn live_roundtrip() {
     // Remote listing / mkdir / write basics.
     r.mkdir_all(&format!("{root}/from nas/sub dir")).unwrap();
     r.write_from(
-        &format!("{root}/from nas/sub dir/hello wörld?.txt"),
+        &format!("{root}/from nas/sub dir/hello wörld & co.txt"),
         &mut "hi from the NAS".as_bytes(),
     )
     .unwrap();
@@ -126,7 +164,11 @@ fn live_roundtrip() {
     eprintln!("first pass: {rep:?}");
     assert_eq!((rep.uploaded, rep.downloaded), (2, 1));
     assert_eq!(
-        fs::read_to_string(pair.local_path.join("from nas/sub dir/hello wörld?.txt")).unwrap(),
+        fs::read_to_string(
+            pair.local_path
+                .join("from nas/sub dir/hello wörld & co.txt")
+        )
+        .unwrap(),
         "hi from the NAS"
     );
     assert_eq!(
@@ -179,8 +221,6 @@ fn live_roundtrip() {
     remove_tree(r.as_mut(), &format!("{root}/from nas"));
     assert!(sync(r.as_mut(), &mut db).deleted_local >= 1);
     assert!(!pair.local_path.join("from nas").exists());
-
-    remove_tree(r.as_mut(), &folder);
 }
 
 fn remove_tree(r: &mut dyn RemoteFs, path: &str) {

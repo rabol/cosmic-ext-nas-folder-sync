@@ -18,6 +18,18 @@ pub struct Snapshot {
     pub version: String,
 }
 
+/// D-Bus errors that only mean "the service is not running".
+pub fn is_not_running(err: &str) -> bool {
+    [
+        "ServiceUnknown",
+        "NameHasNoOwner",
+        "not activatable",
+        "was not provided by any",
+    ]
+    .iter()
+    .any(|m| err.contains(m))
+}
+
 pub async fn connect() -> Result<zbus::Connection, String> {
     zbus::Connection::session().await.map_err(|e| e.to_string())
 }

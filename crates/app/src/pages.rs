@@ -677,16 +677,6 @@ pub fn share_form<'a>(_app: &'a App, f: &'a ShareForm) -> Element<'a, Message> {
         Some(Err(e)) => col = col.push(widget::warning(e.as_str())),
         None => {}
     }
-    if let Some(e) = &f.error {
-        col = col.push(widget::warning(e.as_str()));
-    }
-    col = col.push(
-        widget::Row::new()
-            .push(widget::Space::new().width(Length::Fill))
-            .push(widget::button::standard("Cancel").on_press(Message::CloseDrawer))
-            .push(widget::button::suggested("Save").on_press(Message::SaveShare))
-            .spacing(spacing().space_xs),
-    );
     col.spacing(spacing().space_s).into()
 }
 
@@ -828,15 +818,19 @@ pub fn pair_form<'a>(app: &'a App, f: &'a PairForm) -> Element<'a, Message> {
                         .toggler(f.sidebar, move |v| m(PairMsg::Sidebar(v))),
                 ),
         );
-    if let Some(e) = &f.error {
-        col = col.push(widget::warning(e.as_str()));
-    }
-    col = col.push(
-        widget::Row::new()
-            .push(widget::Space::new().width(Length::Fill))
-            .push(widget::button::standard("Cancel").on_press(Message::CloseDrawer))
-            .push(widget::button::suggested("Save").on_press(Message::SavePair))
-            .spacing(spacing().space_xs),
-    );
     col.spacing(spacing().space_s).into()
+}
+
+/// Always-visible drawer footer: the form's error (if any) and Cancel / Save.
+pub fn form_footer<'a>(error: Option<&'a str>, save: Message) -> Element<'a, Message> {
+    let buttons = widget::Row::new()
+        .push(widget::Space::new().width(Length::Fill))
+        .push(widget::button::standard("Cancel").on_press(Message::CloseDrawer))
+        .push(widget::button::suggested("Save").on_press(save))
+        .spacing(spacing().space_xs);
+    let mut col = widget::Column::new().spacing(spacing().space_xs);
+    if let Some(e) = error {
+        col = col.push(widget::warning(e));
+    }
+    col.push(buttons).into()
 }

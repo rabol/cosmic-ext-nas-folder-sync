@@ -1,7 +1,7 @@
 //! NFS v3/v4 backend using libnfs (userspace, no mount needed).
 //!
 //! The published `libnfs` crates target an older libnfs API, so this binds the few
-//! synchronous calls we need directly against libnfs 6 (`libnfs.so.16+`).
+//! synchronous calls we need directly against libnfs 6 or newer (tested with libnfs 7.0).
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::{self, Read, Write};
