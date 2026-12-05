@@ -1,0 +1,110 @@
+# NAS Folder Sync for COSMIC
+
+Keep folders on your computer in sync with folders on a NAS, over **SMB** (Windows shares,
+Samba, Synology/QNAP/TrueNAS…) or **NFS** (v3 and v4). No kernel mounts and no root:
+the shares are accessed in userspace via libsmbclient and libnfs.
+
+- **Offline sync**: every file in the NAS folder (and its sub-folders) is kept on this
+  computer, and changes on either side are synced continuously both ways.
+- **On-demand sync** *(next phase)*: list everything, download a file only when it is
+  opened, and evict local copies that have not been used for N days.
+
+## Install
+
+Requires `libsmbclient` (samba) and `libnfs`, plus a Rust toolchain and `just`.
+
+```sh
+just install      # builds and installs into ~/.local, enables the user service
+just uninstall
+```
+
+Then open **NAS Folder Sync**, add a NAS share, and add a sync folder. Synced folders can be
+pinned to the COSMIC Files sidebar.
+
+For development: `just run` (app; it starts the service from the build folder if needed),
+`just run-daemon` (service in the foreground with debug logs), `just test`.
+
+## How syncing behaves
+
+Each sync folder remembers what both sides looked like after the last sync (the
+*baseline*). Every pass compares the local folder and the NAS folder against it:
+
+| This computer | NAS        | Result                                   |
+|---------------|------------|------------------------------------------|
+| changed       | unchanged  | uploaded                                 |
+| unchanged     | changed    | downloaded                               |
+| changed       | changed    | **conflict**: you choose (see below)     |
+| deleted       | unchanged  | deleted on the NAS                       |
+| unchanged     | deleted    | moved to the trash locally (optional)    |
+| edited        | deleted    | the edit wins and is synced back         |
+
+- **Conflicts** are never resolved automatically. You get a notification, and the
+  *Conflicts* page offers *Keep this computer's*, *Keep the NAS version* or *Keep both*
+  (the local copy is renamed `name (conflict <host> <date>).ext` and both are synced).
+  Files that changed on both sides but ended up identical are not conflicts.
+- **Safe transfers**: files are written to a temporary `.nasync-tmp-*` file and renamed
+  into place only after re-checking that neither side changed meanwhile. Modification
+  times are preserved. Interrupting a sync at any point loses nothing.
+- **Mass-delete guard**: a pass that would delete more than half of the tracked files
+  (and at least 20) pauses and asks for confirmation. A missing local folder (unplugged
+  drive) or NAS folder stops syncing instead of being treated as "everything deleted".
+- **Change detection**: local changes are picked up immediately (inotify, 3 s debounce);
+  the NAS is checked every minute by default (configurable globally and per folder).
+  When the NAS is unreachable the service keeps retrying with backoff and catches up
+  when it comes back.
+- **Ignored by default**: `.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`, Office/LibreOffice
+  lock files, `*.swp`, `*.part`, `*.crdownload`, `@eaDir`, `#recycle`, `$RECYCLE.BIN`,
+  `.snapshot`, plus your own patterns per folder (`*.tmp`, `build/*`, …). Symlinks and
+  special files are not synced.
+
+## Where things live
+
+| What                       | Where                                               |
+|----------------------------|-----------------------------------------------------|
+| Settings (shares, folders) | `~/.config/nas-folder-sync/config.toml`             |
+| Passwords                  | desktop keyring (Secret Service), never on disk     |
+| Sync state, conflicts      | `~/.local/share/nas-folder-sync/state.sqlite3`      |
+| Service logs               | `journalctl --user -u nas-folder-syncd`             |
+
+## Layout
+
+```
+crates/core     nas-sync-core: config, keyring, SMB (pavao/libsmbclient) and NFS (libnfs FFI)
+                backends, scanner, SQLite state, the sync engine, D-Bus contract
+crates/daemon   nas-folder-syncd: one worker per sync folder, file watching, polling,
+                reconnects, notifications; D-Bus service dev.rabol.nas-folder-sync.Daemon
+crates/app      cosmic-ext-nas-folder-sync: the libcosmic app
+res/            systemd user unit, D-Bus activation file, desktop entry, icon
+```
+
+The app edits `config.toml` and calls `Reload` on the service; the service reports status
+and conflicts over D-Bus and emits `Changed` when anything changes.
+
+### Testing against a real share
+
+```sh
+# NFS (host[:port]:/export); a port skips the portmapper
+NAS_SYNC_TEST_NFS=nas.local:/volume1/scratch cargo test -p nas-sync-core --test live_share -- --nocapture
+# SMB (host/share)
+NAS_SYNC_TEST_SMB=nas.local/scratch NAS_SYNC_TEST_SMB_USER=me NAS_SYNC_TEST_SMB_PASS=… \
+    cargo test -p nas-sync-core --test live_share -- --nocapture
+```
+
+The test works in a fresh `nas-sync-test-<uuid>` folder on the share and removes it.
+
+## Known limitations / roadmap
+
+- **On-demand mode** is configurable but not implemented yet (the service shows it as
+  "not available yet"). Plan: a FUSE filesystem at the local path that lists the NAS
+  folder from a metadata cache, downloads on open, queues offline writes, pins
+  "always keep" folders, and evicts unused files after the retention period.
+- Comparisons use whole-second modification times and sizes (SMB only reports seconds),
+  so two edits to a file within the same second that keep its size identical are not
+  detected until its next change.
+- SMB is case-insensitive: two local files differing only in case collide on the NAS.
+- NAS changes are found by polling (no SMB change notifications yet).
+- One app window per launch (no single-instance yet); UI strings are English only.
+
+## License
+
+GPL-3.0-only. See [LICENSE](LICENSE).

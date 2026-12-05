@@ -1,0 +1,20 @@
+[package]
+name = "nas-folder-syncd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Background sync service for NAS Folder Sync"
+
+[dependencies]
+nas-sync-core.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy", "service"] }
+notify = { version = "9", default-features = false }
+futures-util = "0.3"

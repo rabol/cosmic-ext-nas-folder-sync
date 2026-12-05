@@ -1,0 +1,31 @@
+[package]
+name = "nas-sync-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Sync engine, configuration and SMB/NFS backends for NAS Folder Sync"
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+toml.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+tokio.workspace = true
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+oo7 = { version = "0.7", default-features = false, features = ["tokio", "native_crypto"] }
+pavao = "0.3"
+pavao-sys = "0.3"
+libc = "0.2"
+rusqlite = { version = "0.43", features = ["bundled"] }
+globset = "0.4"
+trash = "5"
+gethostname = "1"
+
+[dev-dependencies]
+tempfile = "3"

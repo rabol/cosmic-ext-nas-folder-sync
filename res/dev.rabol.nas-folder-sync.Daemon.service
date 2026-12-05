@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=dev.rabol.nas-folder-sync.Daemon
+Exec=@bindir@/nas-folder-syncd
+SystemdService=nas-folder-syncd.service

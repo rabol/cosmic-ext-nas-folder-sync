@@ -1,0 +1,14 @@
+[Unit]
+Description=NAS Folder Sync background service
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=dev.rabol.nas-folder-sync.Daemon
+ExecStart=@bindir@/nas-folder-syncd
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target

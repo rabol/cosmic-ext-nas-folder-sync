@@ -1,0 +1,25 @@
+[package]
+name = "cosmic-ext-nas-folder-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "COSMIC app for syncing folders with SMB and NFS shares"
+
+[dependencies]
+nas-sync-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+futures-util = "0.3"
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic.git"
+features = ["about", "xdg-portal", "wgpu"]

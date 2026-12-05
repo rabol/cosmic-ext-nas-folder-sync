@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NAS Folder Sync
+GenericName=Folder Sync
+Comment=Keep folders in sync with SMB and NFS shares on your NAS
+Exec=cosmic-ext-nas-folder-sync
+Icon=dev.rabol.nas-folder-sync
+Terminal=false
+Categories=Network;FileTransfer;Utility;COSMIC;
+Keywords=NAS;SMB;Samba;NFS;sync;share;backup;
+StartupNotify=true
