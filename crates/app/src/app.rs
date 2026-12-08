@@ -8,7 +8,7 @@ use cosmic::app::{Core, Task, context_drawer};
 use cosmic::iced::{Length, Subscription};
 use cosmic::widget::{self, about::About, icon, nav_bar};
 use cosmic::{Application, ApplicationExt, Element, executor};
-use nas_sync_core::config::{Config, Share};
+use nas_sync_core::config::{Config, Share, SyncMode};
 use nas_sync_core::ipc::{self, ConflictInfo, PairStatus};
 use nas_sync_core::remote;
 use nas_sync_core::secrets;
@@ -75,6 +75,7 @@ pub enum Message {
     DaemonCall(Result<(), String>),
 
     SyncNow(Uuid),
+    FreeUpSpace(Uuid),
     SyncAll,
     Resolve(Uuid, String, Resolution),
     OpenFolder(PathBuf),
@@ -99,6 +100,7 @@ pub enum Message {
     ShareSaved(Result<Share, String>),
     SavePair,
     Browse(String),
+    CloseBrowse,
     Browsed(Result<(String, Vec<String>), String>),
     ChooseLocal,
     LocalChosen(Option<PathBuf>),
@@ -543,6 +545,10 @@ impl Application for App {
                 let id = id.to_string();
                 return self.call(move |bus| daemon::sync_now(bus, id));
             }
+            Message::FreeUpSpace(id) => {
+                let id = id.to_string();
+                return self.call(move |bus| daemon::free_up_space(bus, id));
+            }
             Message::SyncAll => return self.call(|bus| daemon::sync_now(bus, String::new())),
             Message::Resolve(pair, path, res) => {
                 let (pair, res) = (pair.to_string(), res.as_str().to_string());
@@ -720,6 +726,24 @@ impl Application for App {
                     }
                     return Task::none();
                 }
+                // An on-demand folder shows the NAS in place of the folder's own contents,
+                // so it must start out empty (unless it already is this pair's view).
+                let newly_on_demand = matches!(pair.mode, SyncMode::OnDemand { .. })
+                    && old_pair.as_ref().is_none_or(|o| {
+                        o.local_path != pair.local_path || matches!(o.mode, SyncMode::Offline)
+                    });
+                if newly_on_demand
+                    && std::fs::read_dir(&pair.local_path).is_ok_and(|mut d| d.next().is_some())
+                {
+                    if let Some(f) = self.pair_form() {
+                        f.error = Some(format!(
+                            "{} is not empty. On demand shows the NAS folder in place of this \
+                             folder, so choose an empty or new folder.",
+                            pair.local_path.display()
+                        ));
+                    }
+                    return Task::none();
+                }
                 if let Some(old) = &old_pair
                     && old.local_path != pair.local_path
                 {
@@ -731,6 +755,11 @@ impl Application for App {
                 self.config = next;
                 self.close_drawer();
                 return self.save_config();
+            }
+            Message::CloseBrowse => {
+                if let Some(f) = self.pair_form() {
+                    f.browse = None;
+                }
             }
             Message::Browse(path) => {
                 let Some(f) = self.pair_form() else {

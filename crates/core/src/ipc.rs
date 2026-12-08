@@ -30,6 +30,9 @@ pub struct PairStatus {
     pub needs_delete_confirmation: bool,
     /// Errors from the last pass (files are retried next pass).
     pub file_errors: u32,
+    /// On-demand pairs: downloaded copies currently kept on this computer.
+    pub cached_files: u32,
+    pub cached_bytes: u64,
 }
 
 pub const STATE_IDLE: &str = "idle";
@@ -109,6 +112,8 @@ pub trait Daemon {
     async fn allow_mass_delete(&self, pair_id: &str) -> zbus::Result<()>;
     /// Re-read config.toml (after the app changed it).
     async fn reload(&self) -> zbus::Result<()>;
+    /// On-demand pairs: remove downloaded copies that are not open (they stay on the NAS).
+    async fn free_up_space(&self, pair_id: &str) -> zbus::Result<()>;
     /// Daemon version, also used as a liveness check.
     #[zbus(property)]
     fn version(&self) -> zbus::Result<String>;

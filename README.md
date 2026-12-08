@@ -6,8 +6,9 @@ the shares are accessed in userspace via libsmbclient and libnfs.
 
 - **Offline sync**: every file in the NAS folder (and its sub-folders) is kept on this
   computer, and changes on either side are synced continuously both ways.
-- **On-demand sync** *(next phase)*: list everything, download a file only when it is
-  opened, and evict local copies that have not been used for N days.
+- **On-demand sync**: the whole NAS folder is visible on this computer, but a file is only
+  downloaded when it is opened; downloaded copies not used for N days are removed again
+  (read-only for now, see below).
 
 ## Requirements
 
@@ -24,7 +25,8 @@ the shares are accessed in userspace via libsmbclient and libnfs.
 | Fedora              | `sudo dnf install gcc rust cargo just pkgconf-pkg-config libxkbcommon-devel fontconfig-devel freetype-devel expat-devel libsmbclient-devel libnfs-devel fuse3-devel` |
 | Debian / Ubuntu / Pop!_OS | `sudo apt install build-essential cargo just pkg-config libxkbcommon-dev libfontconfig-dev libfreetype-dev libexpat1-dev libsmbclient-dev libnfs-dev libfuse3-dev` |
 
-`fuse3` is not used yet; it will be needed for on-demand sync.
+`fuse3` (with `fusermount3`) is needed at run time for on-demand folders; `/dev/fuse` must
+be available (it is on every desktop distribution).
 
 > **NFS needs libnfs 6.0+.** Check with `pkg-config --modversion libnfs` (libnfs 6.x
 > reports `16.x`, 7.x reports `17.x`). Older releases, such as Ubuntu/Pop!_OS 24.04
@@ -112,6 +114,31 @@ Each sync folder remembers what both sides looked like after the last sync (the
   `.snapshot`, plus your own patterns per folder (`*.tmp`, `build/*`, …). Symlinks and
   special files are not synced.
 
+## How on-demand folders behave
+
+An on-demand folder shows the NAS folder in place of the local folder (a userspace FUSE
+filesystem run by the service; no root needed). The local folder must be **empty** when
+the folder is added.
+
+- **Browsing downloads nothing**: names, sizes and dates come from the NAS and are
+  remembered, so the folder can still be browsed when the NAS is unreachable.
+- **Reading a file downloads the parts that are read**, in 1 MiB blocks, so a video starts
+  playing at once and reading a picture's dimensions fetches only its first block. A
+  file read to the end is kept whole. If the NAS has a newer version than the copy here,
+  the newer one is fetched.
+- **Offline**: completely downloaded files open as usual; opening a file that is not (or
+  only partly) here fails ("Network is unreachable") and you get a notification. The service checks every
+  15 seconds whether the NAS is back.
+- **Retention**: downloaded copies that have not been opened for the configured number
+  of days are removed (checked hourly); the files stay on the NAS and download again
+  when opened. *Free up space* on the folder's card removes all downloaded copies now.
+  Files that are open are never removed.
+- **Read-only for now**: files cannot be created, changed or deleted in an on-demand
+  folder yet. Writing back to the NAS (including edits made offline, uploaded later with
+  a conflict if the NAS copy changed meanwhile) is the next stage.
+- File managers make thumbnails of pictures they show, which reads (and so downloads)
+  each picture the first time it is shown.
+
 ## Where things live
 
 | What                       | Where                                               |
@@ -119,15 +146,18 @@ Each sync folder remembers what both sides looked like after the last sync (the
 | Settings (shares, folders) | `~/.config/nas-folder-sync/config.toml`             |
 | Passwords                  | desktop keyring (Secret Service), never on disk     |
 | Sync state, conflicts      | `~/.local/share/nas-folder-sync/state.sqlite3`      |
+| Downloaded on-demand files | `~/.cache/nas-folder-sync/<folder id>/`             |
 | Service logs               | `journalctl --user -u nas-folder-syncd`             |
 
 ## Layout
 
 ```
 crates/core     nas-sync-core: config, keyring, SMB (pavao/libsmbclient) and NFS (libnfs FFI)
-                backends, scanner, SQLite state, the sync engine, D-Bus contract
+                backends, scanner, SQLite state, the sync engine, the on-demand
+                filesystem (fuser), D-Bus contract
 crates/daemon   nas-folder-syncd: one worker per sync folder, file watching, polling,
-                reconnects, notifications; D-Bus service dev.rabol.nas-folder-sync.Daemon
+                reconnects, mounts, notifications; D-Bus service
+                dev.rabol.nas-folder-sync.Daemon
 crates/app      cosmic-ext-nas-folder-sync: the libcosmic app
 res/            systemd user unit, D-Bus activation file, desktop entry, icon
 ```
@@ -149,10 +179,9 @@ The test works in a fresh `nas-sync-test-<uuid>` folder on the share and removes
 
 ## Known limitations / roadmap
 
-- **On-demand mode** is configurable but not implemented yet (the service shows it as
-  "not available yet"). Plan: a FUSE filesystem at the local path that lists the NAS
-  folder from a metadata cache, downloads on open, queues offline writes, pins
-  "always keep" folders, and evicts unused files after the retention period.
+- **On-demand folders are read-only** (stage 1). Next: writing back to the NAS with
+  offline edits queued, "always keep on this computer" for chosen folders, and an
+  optional cache size limit.
 - Comparisons use whole-second modification times and sizes (SMB only reports seconds),
   so two edits to a file within the same second that keep its size identical are not
   detected until its next change.

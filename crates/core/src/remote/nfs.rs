@@ -328,6 +328,35 @@ impl RemoteFs for NfsRemote {
         result
     }
 
+    fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        let fh = self.open(path, libc::O_RDONLY, 0)?;
+        let mut got = 0usize;
+        let result = loop {
+            if got == buf.len() {
+                break Ok(got);
+            }
+            let want = (buf.len() - got).min(TRANSFER_CHUNK);
+            // SAFETY: the slice is valid for `want` bytes.
+            let rc = unsafe {
+                ffi::nfs_pread(
+                    self.ctx,
+                    fh,
+                    buf[got..].as_mut_ptr().cast(),
+                    want,
+                    offset + got as u64,
+                )
+            };
+            match self.check(rc) {
+                Ok(0) => break Ok(got),
+                Ok(n) => got += n as usize,
+                Err(e) => break Err(e),
+            }
+        };
+        // SAFETY: fh came from nfs_open2 on this context.
+        unsafe { ffi::nfs_close(self.ctx, fh) };
+        result
+    }
+
     fn write_from(&mut self, path: &str, src: &mut dyn Read) -> io::Result<u64> {
         let fh = self.open(path, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC, 0o644)?;
         let mut buf = vec![0u8; TRANSFER_CHUNK];

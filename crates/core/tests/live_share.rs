@@ -175,6 +175,22 @@ fn live_roundtrip() {
         read_remote(r.as_mut(), &format!("{root}/local/big.bin")).len(),
         big.len()
     );
+    // Ranged reads (on-demand folders): middle, across the end, past the end.
+    let big_path = format!("{root}/local/big.bin");
+    let mut buf = vec![0u8; 100];
+    assert_eq!(r.read_at(&big_path, 1_500_003, &mut buf).unwrap(), 100);
+    assert_eq!(&buf[..], &big.as_bytes()[1_500_003..1_500_103]);
+    assert_eq!(
+        r.read_at(&big_path, big.len() as u64 - 40, &mut buf)
+            .unwrap(),
+        40
+    );
+    assert_eq!(&buf[..40], &big.as_bytes()[big.len() - 40..]);
+    assert_eq!(
+        r.read_at(&big_path, big.len() as u64 + 10, &mut buf)
+            .unwrap(),
+        0
+    );
     let st = r.stat(&format!("{root}/local/a.txt")).unwrap().unwrap();
     assert_eq!(st.size, 7);
     assert_eq!(st.mtime, 1_700_000_100, "mtime preserved on upload");

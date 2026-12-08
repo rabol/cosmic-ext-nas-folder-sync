@@ -24,3 +24,10 @@ pub fn data_dir() -> Result<PathBuf> {
 pub fn state_db() -> Result<PathBuf> {
     Ok(data_dir()?.join("state.sqlite3"))
 }
+
+/// `$XDG_CACHE_HOME/nas-folder-sync` – downloaded copies of on-demand files.
+pub fn cache_dir() -> Result<PathBuf> {
+    Ok(dirs::cache_dir()
+        .context("no cache directory")?
+        .join(APP_DIR))
+}

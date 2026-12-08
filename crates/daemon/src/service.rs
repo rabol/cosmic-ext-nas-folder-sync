@@ -120,6 +120,17 @@ impl DaemonService {
         Ok(())
     }
 
+    async fn free_up_space(&self, pair_id: &str) -> fdo::Result<()> {
+        let id = parse_id(pair_id)?;
+        match self.shared.workers.lock().await.get(&id) {
+            Some(w) => {
+                w.free_up_space();
+                Ok(())
+            }
+            None => Err(fdo::Error::Failed("this sync folder is not running".into())),
+        }
+    }
+
     async fn reload(&self) -> fdo::Result<()> {
         let config = Config::load().map_err(failed)?;
         config.validate().map_err(failed)?;

@@ -126,6 +126,41 @@ pub struct Conflict {
     pub resolution: Option<Resolution>,
 }
 
+/// A file of an on-demand pair that has been (partly) downloaded. `size`/`mtime` describe
+/// the NAS version the copy was made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedCopy {
+    pub path: String,
+    pub size: u64,
+    pub mtime: i64,
+    pub last_access: i64,
+    /// `None` when the whole file is here; otherwise a bitmap of the
+    /// [`crate::ondemand::BLOCK`]-sized blocks that are.
+    pub blocks: Option<Vec<u8>>,
+}
+
+impl CachedCopy {
+    pub fn is_complete(&self) -> bool {
+        self.blocks.is_none()
+    }
+
+    /// Bytes stored on this computer.
+    pub fn stored_bytes(&self) -> u64 {
+        let Some(map) = &self.blocks else {
+            return self.size;
+        };
+        let bs = crate::ondemand::BLOCK as u64;
+        let n = self.size.div_ceil(bs);
+        (0..n)
+            .filter(|i| {
+                map.get((i / 8) as usize)
+                    .is_some_and(|b| b & (1 << (i % 8)) != 0)
+            })
+            .map(|i| bs.min(self.size - i * bs))
+            .sum()
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PairInfo {
     pub last_sync: Option<i64>,
@@ -205,6 +240,23 @@ impl StateDb {
                 resolution TEXT,
                 PRIMARY KEY (pair_id, path)
             );
+            CREATE TABLE IF NOT EXISTS od_entries (
+                pair_id TEXT NOT NULL,
+                parent TEXT NOT NULL,
+                name TEXT NOT NULL,
+                kind INTEGER NOT NULL,
+                size INTEGER NOT NULL,
+                mtime INTEGER NOT NULL,
+                PRIMARY KEY (pair_id, parent, name)
+            );
+            CREATE TABLE IF NOT EXISTS od_cache (
+                pair_id TEXT NOT NULL,
+                path TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                mtime INTEGER NOT NULL,
+                last_access INTEGER NOT NULL,
+                PRIMARY KEY (pair_id, path)
+            );
             CREATE TABLE IF NOT EXISTS pair_info (
                 pair_id TEXT PRIMARY KEY,
                 last_sync INTEGER,
@@ -212,6 +264,13 @@ impl StateDb {
                 allow_mass_delete INTEGER NOT NULL DEFAULT 0
             );",
         )?;
+        // Added after the first release of on-demand folders: partly downloaded files.
+        let has_blocks = conn
+            .prepare("SELECT 1 FROM pragma_table_info('od_cache') WHERE name = 'blocks'")?
+            .exists([])?;
+        if !has_blocks {
+            conn.execute_batch("ALTER TABLE od_cache ADD COLUMN blocks BLOB")?;
+        }
         Ok(Self { conn })
     }
 
@@ -282,6 +341,172 @@ impl StateDb {
             .execute("DELETE FROM conflicts WHERE pair_id = ?1", params![id])?;
         self.conn
             .execute("DELETE FROM pair_info WHERE pair_id = ?1", params![id])?;
+        self.conn
+            .execute("DELETE FROM od_entries WHERE pair_id = ?1", params![id])?;
+        self.conn
+            .execute("DELETE FROM od_cache WHERE pair_id = ?1", params![id])?;
+        Ok(())
+    }
+
+    // ---- on-demand: remote listing cache ----------------------------------------------
+
+    /// Every remembered remote entry of an on-demand pair: (parent, name, meta).
+    pub fn od_entries(&self, pair: Uuid) -> Result<Vec<(String, String, Meta)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT parent, name, kind, size, mtime FROM od_entries WHERE pair_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![pair.to_string()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                Meta {
+                    kind: kind_from_i(r.get(2)?),
+                    size: r.get::<_, i64>(3)? as u64,
+                    mtime: r.get(4)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Replace the remembered contents of folder `parent` (one level).
+    pub fn od_set_dir(
+        &mut self,
+        pair: Uuid,
+        parent: &str,
+        children: &[(String, Meta)],
+    ) -> Result<()> {
+        let id = pair.to_string();
+        self.transaction(|db| {
+            db.conn
+                .prepare_cached("DELETE FROM od_entries WHERE pair_id = ?1 AND parent = ?2")?
+                .execute(params![id, parent])?;
+            let mut ins = db.conn.prepare_cached(
+                "INSERT OR REPLACE INTO od_entries (pair_id, parent, name, kind, size, mtime)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for (name, m) in children {
+                ins.execute(params![
+                    id,
+                    parent,
+                    name,
+                    kind_to_i(m.kind),
+                    m.size as i64,
+                    m.mtime
+                ])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn od_set_entry(&self, pair: Uuid, parent: &str, name: &str, m: Meta) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT OR REPLACE INTO od_entries (pair_id, parent, name, kind, size, mtime)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?
+            .execute(params![
+                pair.to_string(),
+                parent,
+                name,
+                kind_to_i(m.kind),
+                m.size as i64,
+                m.mtime
+            ])?;
+        Ok(())
+    }
+
+    /// Forget an entry and, if it was a folder, everything below it.
+    pub fn od_remove_entry(&self, pair: Uuid, parent: &str, name: &str) -> Result<()> {
+        let path = if parent.is_empty() {
+            name.to_string()
+        } else {
+            format!("{parent}/{name}")
+        };
+        self.conn.execute(
+            "DELETE FROM od_entries WHERE pair_id = ?1 AND (
+                (parent = ?2 AND name = ?3) OR parent = ?4
+                OR substr(parent, 1, length(?4) + 1) = ?4 || '/')",
+            params![pair.to_string(), parent, name, path],
+        )?;
+        Ok(())
+    }
+
+    // ---- on-demand: downloaded copies -------------------------------------------------
+
+    pub fn od_cached(&self, pair: Uuid, path: &str) -> Result<Option<CachedCopy>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT size, mtime, last_access, blocks FROM od_cache
+                 WHERE pair_id = ?1 AND path = ?2",
+            )?
+            .query_row(params![pair.to_string(), path], |r| {
+                Ok(CachedCopy {
+                    path: path.to_string(),
+                    size: r.get::<_, i64>(0)? as u64,
+                    mtime: r.get(1)?,
+                    last_access: r.get(2)?,
+                    blocks: r.get(3)?,
+                })
+            })
+            .optional()?)
+    }
+
+    pub fn od_cached_all(&self, pair: Uuid) -> Result<Vec<CachedCopy>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT path, size, mtime, last_access, blocks FROM od_cache WHERE pair_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![pair.to_string()], |r| {
+            Ok(CachedCopy {
+                path: r.get(0)?,
+                size: r.get::<_, i64>(1)? as u64,
+                mtime: r.get(2)?,
+                last_access: r.get(3)?,
+                blocks: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn od_set_cached(&self, pair: Uuid, c: &CachedCopy) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT OR REPLACE INTO od_cache (pair_id, path, size, mtime, last_access, blocks)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?
+            .execute(params![
+                pair.to_string(),
+                c.path,
+                c.size as i64,
+                c.mtime,
+                c.last_access,
+                c.blocks
+            ])?;
+        Ok(())
+    }
+
+    /// Record which blocks of a partly downloaded file are here (`None`: all of them).
+    pub fn od_set_blocks(&self, pair: Uuid, path: &str, blocks: Option<&[u8]>) -> Result<()> {
+        self.conn
+            .prepare_cached("UPDATE od_cache SET blocks = ?3 WHERE pair_id = ?1 AND path = ?2")?
+            .execute(params![pair.to_string(), path, blocks])?;
+        Ok(())
+    }
+
+    pub fn od_touch(&self, pair: Uuid, path: &str, when: i64) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "UPDATE od_cache SET last_access = ?3 WHERE pair_id = ?1 AND path = ?2",
+            )?
+            .execute(params![pair.to_string(), path, when])?;
+        Ok(())
+    }
+
+    pub fn od_uncache(&self, pair: Uuid, path: &str) -> Result<()> {
+        self.conn
+            .prepare_cached("DELETE FROM od_cache WHERE pair_id = ?1 AND path = ?2")?
+            .execute(params![pair.to_string(), path])?;
         Ok(())
     }
 

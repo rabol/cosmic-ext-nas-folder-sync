@@ -80,6 +80,14 @@ pub async fn allow_mass_delete(conn: zbus::Connection, pair: String) -> Result<(
         .map_err(|e| e.to_string())
 }
 
+pub async fn free_up_space(conn: zbus::Connection, pair: String) -> Result<(), String> {
+    proxy(&conn)
+        .await?
+        .free_up_space(&pair)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 pub async fn reload(conn: zbus::Connection) -> Result<(), String> {
     proxy(&conn)
         .await?

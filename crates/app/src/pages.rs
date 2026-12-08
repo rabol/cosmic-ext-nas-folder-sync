@@ -155,6 +155,18 @@ fn state_line(
     let Some(st) = st else {
         return ("content-loading-symbolic", "Starting…".into());
     };
+    if let SyncMode::OnDemand { .. } = pair.mode {
+        return match st.state.as_str() {
+            ipc::STATE_IDLE => (
+                "emblem-ok-symbolic",
+                format!("Connected · {}", downloaded(st)),
+            ),
+            ipc::STATE_OFFLINE => ("network-offline-symbolic", st.message.clone()),
+            ipc::STATE_ERROR => ("dialog-error-symbolic", st.message.clone()),
+            ipc::STATE_DISABLED => ("media-playback-pause-symbolic", "Paused".into()),
+            _ => ("content-loading-symbolic", "Connecting…".into()),
+        };
+    }
     match st.state.as_str() {
         ipc::STATE_IDLE if st.file_errors > 0 => ("dialog-warning-symbolic", st.message.clone()),
         ipc::STATE_IDLE => (
@@ -177,6 +189,14 @@ fn state_line(
         ipc::STATE_DISABLED => ("media-playback-pause-symbolic", "Paused".into()),
         ipc::STATE_UNSUPPORTED => ("dialog-information-symbolic", st.message.clone()),
         _ => ("content-loading-symbolic", "Starting…".into()),
+    }
+}
+
+fn downloaded(st: &PairStatus) -> String {
+    match st.cached_files {
+        0 => "nothing downloaded".into(),
+        1 => format!("1 file downloaded ({})", size(st.cached_bytes)),
+        n => format!("{n} files downloaded ({})", size(st.cached_bytes)),
     }
 }
 
@@ -297,6 +317,23 @@ fn pair_card<'a>(app: &'a App, pair: &'a SyncPair) -> Element<'a, Message> {
                         .width(Length::Fill),
                 )
                 .push(text::caption(st.message.as_str()));
+        }
+        if matches!(pair.mode, SyncMode::OnDemand { .. }) && st.cached_files > 0 {
+            col = col.push(
+                widget::Row::new()
+                    .push(
+                        text::caption(format!(
+                            "{} on this computer; free up space to keep them only on the NAS",
+                            downloaded(st)
+                        ))
+                        .width(Length::Fill),
+                    )
+                    .push(widget::button::standard("Free up space").on_press_maybe(
+                        (app.daemon_up == Some(true)).then_some(Message::FreeUpSpace(pair.id)),
+                    ))
+                    .spacing(spacing().space_s)
+                    .align_y(Alignment::Center),
+            );
         }
         if st.needs_delete_confirmation {
             col = col.push(
@@ -692,10 +729,12 @@ pub fn pair_form<'a>(app: &'a App, f: &'a PairForm) -> Element<'a, Message> {
                         .on_input(move |v| m(PairMsg::Remote(v)))
                         .width(Length::Fill),
                 )
-                .push(
+                .push(if f.browse.is_some() {
+                    widget::button::standard("Done").on_press(Message::CloseBrowse)
+                } else {
                     widget::button::standard("Browse…")
-                        .on_press_maybe(f.share.map(|_| Message::Browse(f.remote_path.clone()))),
-                )
+                        .on_press_maybe(f.share.map(|_| Message::Browse("/".into())))
+                })
                 .spacing(spacing().space_xs)
                 .align_y(Alignment::Center),
         )
@@ -771,27 +810,32 @@ pub fn pair_form<'a>(app: &'a App, f: &'a PairForm) -> Element<'a, Message> {
             move |v| m(PairMsg::OnDemand(v)),
         ))
         .push(widget::radio(
-            text::body("On demand: show all files, download only when opened (coming soon)"),
+            text::body("On demand: show all files, download only when opened (read-only for now)"),
             true,
             Some(f.on_demand),
             move |v| m(PairMsg::OnDemand(v)),
         ));
     if f.on_demand {
-        col = col.push(settings::item(
-            "Keep downloaded files for (days)",
-            widget::spin_button(
-                format!("{}", f.retention_days),
-                "days",
-                f.retention_days,
-                1,
-                1,
-                3650,
-                move |v| m(PairMsg::Retention(v)),
-            ),
-        ));
+        col = col
+            .push(text::caption(
+                "The folder on this computer must be empty: it shows the NAS folder. \
+                 Files can be opened but not changed yet.",
+            ))
+            .push(settings::item(
+                "Keep downloaded files for (days)",
+                widget::spin_button(
+                    format!("{}", f.retention_days),
+                    "days",
+                    f.retention_days,
+                    1,
+                    1,
+                    3650,
+                    move |v| m(PairMsg::Retention(v)),
+                ),
+            ));
     }
-    col = col
-        .push(settings::item(
+    if !f.on_demand {
+        col = col.push(settings::item(
             "Check the NAS every (minutes, 0 = default)",
             widget::spin_button(
                 format!("{}", f.poll_minutes),
@@ -802,22 +846,29 @@ pub fn pair_form<'a>(app: &'a App, f: &'a PairForm) -> Element<'a, Message> {
                 24 * 60,
                 move |v| m(PairMsg::Poll(v)),
             ),
-        ))
-        .push(field(
-            "Don't sync files matching (comma separated, e.g. *.tmp, build/*)",
-            widget::text_input("", &f.ignore).on_input(move |v| m(PairMsg::Ignore(v))),
-        ))
-        .push(
-            settings::section()
-                .add(
-                    settings::item::builder("Move files deleted on the NAS to the trash")
-                        .toggler(f.to_trash, move |v| m(PairMsg::Trash(v))),
-                )
-                .add(
-                    settings::item::builder("Show in the COSMIC Files sidebar")
-                        .toggler(f.sidebar, move |v| m(PairMsg::Sidebar(v))),
-                ),
+        ));
+    }
+    col = col.push(field(
+        if f.on_demand {
+            "Hide files matching (comma separated, e.g. *.tmp, build/*)"
+        } else {
+            "Don't sync files matching (comma separated, e.g. *.tmp, build/*)"
+        },
+        widget::text_input("", &f.ignore).on_input(move |v| m(PairMsg::Ignore(v))),
+    ));
+    let mut section = settings::section();
+    if !f.on_demand {
+        section = section.add(
+            settings::item::builder("Move files deleted on the NAS to the trash")
+                .toggler(f.to_trash, move |v| m(PairMsg::Trash(v))),
         );
+    }
+    col = col.push(
+        section.add(
+            settings::item::builder("Show in the COSMIC Files sidebar")
+                .toggler(f.sidebar, move |v| m(PairMsg::Sidebar(v))),
+        ),
+    );
     col.spacing(spacing().space_s).into()
 }
 

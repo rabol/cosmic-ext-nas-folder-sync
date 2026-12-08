@@ -55,6 +55,9 @@ pub trait RemoteFs: Send {
     fn stat(&mut self, path: &str) -> io::Result<Option<Meta>>;
     /// Stream the file's contents into `out`, returning the number of bytes copied.
     fn read_into(&mut self, path: &str, out: &mut dyn Write) -> io::Result<u64>;
+    /// Read from `offset` into `buf`, filling it completely unless the file ends first.
+    /// Returns the number of bytes read.
+    fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> io::Result<usize>;
     /// Create or truncate `path` and fill it from `src`.
     fn write_from(&mut self, path: &str, src: &mut dyn Read) -> io::Result<u64>;
     fn mkdir(&mut self, path: &str) -> io::Result<()>;

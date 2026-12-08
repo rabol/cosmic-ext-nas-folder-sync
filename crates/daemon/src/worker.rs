@@ -28,6 +28,8 @@ const OFFLINE_RETRY_START: Duration = Duration::from_secs(15);
 pub enum Trigger {
     LocalChange,
     Now,
+    /// On-demand pairs: drop every downloaded copy that is not open.
+    FreeUpSpace,
 }
 
 pub struct Worker {
@@ -82,10 +84,15 @@ impl Worker {
         let _ = self.trigger.try_send(Trigger::Now);
     }
 
+    pub fn free_up_space(&self) {
+        let _ = self.trigger.try_send(Trigger::FreeUpSpace);
+    }
+
     pub async fn stop(self) {
         self.cancel.store(true, Ordering::Relaxed);
         drop(self.trigger);
-        // A running pass notices the cancel flag between files.
+        // A running pass notices the cancel flag between files; an on-demand worker
+        // unmounts its folder.
         if tokio::time::timeout(Duration::from_secs(30), self.task)
             .await
             .is_err()
@@ -96,9 +103,14 @@ impl Worker {
 }
 
 /// Identity of a pair's two endpoints. When it changes, the pair's baseline is stale.
+/// The mode is part of it: switching between offline and on-demand starts over too.
 pub fn location(pair: &SyncPair, share: &Share) -> String {
+    let mode = match pair.mode {
+        SyncMode::Offline => "offline",
+        SyncMode::OnDemand { .. } => "on-demand",
+    };
     format!(
-        "{}|{}|{}",
+        "{}|{}|{}|{mode}",
         share.protocol.display_url(),
         pair.remote_root(),
         pair.local_path.display()
@@ -115,13 +127,8 @@ async fn run(
     cancel: Arc<AtomicBool>,
 ) {
     let id = pair.id;
-    if let SyncMode::OnDemand { .. } = pair.mode {
-        shared.set_status(id, |s| {
-            s.state = ipc::STATE_UNSUPPORTED.into();
-            s.message = "On-demand sync is not available yet in this version".into();
-        });
-        // Stay alive (so the worker matches config) until stopped.
-        while rx.recv().await.is_some() {}
+    if let SyncMode::OnDemand { retention_days } = pair.mode {
+        crate::ondemand_worker::run(shared, pair, share, general, retention_days, rx).await;
         return;
     }
 
@@ -154,7 +161,7 @@ async fn run(
             _ = tokio::time::sleep(wait) => {}
             t = rx.recv() => match t {
                 None => return,
-                Some(Trigger::Now) => {}
+                Some(Trigger::Now | Trigger::FreeUpSpace) => {}
                 Some(Trigger::LocalChange) => {
                     // Debounce: wait until no change for DEBOUNCE.
                     loop {
@@ -292,14 +299,18 @@ async fn run(
     }
 }
 
-async fn connect(share: &Share) -> Result<Box<dyn RemoteFs>> {
-    let password = if share.protocol.needs_password() {
+pub(crate) async fn password(share: &Share) -> Result<Option<String>> {
+    if share.protocol.needs_password() {
         secrets::get_password(&share.id)
             .await
-            .context("reading the password from the keyring")?
+            .context("reading the password from the keyring")
     } else {
-        None
-    };
+        Ok(None)
+    }
+}
+
+async fn connect(share: &Share) -> Result<Box<dyn RemoteFs>> {
+    let password = password(share).await?;
     let share = share.clone();
     tokio::task::spawn_blocking(move || remote::connect(&share, password.as_deref()))
         .await

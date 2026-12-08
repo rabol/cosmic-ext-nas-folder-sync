@@ -31,7 +31,7 @@ trait Notifications {
 }
 
 const APP_NAME: &str = "NAS Folder Sync";
-const ICON: &str = "folder-remote-symbolic";
+const ICON: &str = ipc::APP_ID;
 const ACTION_OPEN: &str = "open-conflicts";
 
 #[derive(Default)]
@@ -96,6 +96,24 @@ impl Notifier {
             ),
         };
         self.send(&format!("Sync conflict in {pair}"), &body, true)
+            .await;
+    }
+
+    /// Files that could not be opened because they are not downloaded and the NAS is
+    /// unreachable.
+    pub async fn unavailable_offline(&self, pair: &str, paths: &[String]) {
+        let body = match paths {
+            [one] => format!(
+                "“{one}” is only on the NAS, which cannot be reached right now. \
+                 It can be opened again when the NAS is back."
+            ),
+            many => format!(
+                "{} files are only on the NAS, which cannot be reached right now. \
+                 They can be opened again when the NAS is back.",
+                many.len()
+            ),
+        };
+        self.send(&format!("{pair}: NAS unreachable"), &body, false)
             .await;
     }
 

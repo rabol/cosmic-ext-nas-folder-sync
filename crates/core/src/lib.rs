@@ -4,6 +4,7 @@
 pub mod config;
 pub mod ignore;
 pub mod ipc;
+pub mod ondemand;
 pub mod paths;
 pub mod remote;
 pub mod scan;

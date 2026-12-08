@@ -1,7 +1,7 @@
 //! SMB 2/3 backend using libsmbclient (through `pavao`).
 
 use std::ffi::CString;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::Mutex;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -10,7 +10,7 @@ use pavao::{
     SmbClient, SmbCredentials, SmbDirentType, SmbError, SmbMode, SmbOpenOptions, SmbOptions,
 };
 
-use super::{DirEntry, Kind, Meta, RemoteFs, copy_large};
+use super::{DirEntry, Kind, Meta, RemoteFs, TRANSFER_CHUNK};
 
 /// libsmbclient keeps process-global state. pavao serialises its own calls, but we also make
 /// a raw call (utimes) that bypasses pavao, so every SMB call in this process goes through
@@ -178,28 +178,96 @@ impl RemoteFs for SmbRemote {
     }
 
     fn read_into(&mut self, path: &str, out: &mut dyn Write) -> io::Result<u64> {
+        // Lock per chunk, not for the whole transfer, so other SMB work (another sync
+        // folder, browsing an on-demand folder) is not blocked by a large download.
+        let mut file = {
+            let _g = guard();
+            self.client
+                .open_with(encode_path(path), SmbOpenOptions::default().read(true))
+                .map_err(to_io)?
+        };
+        let mut buf = vec![0u8; TRANSFER_CHUNK];
+        let mut total = 0u64;
+        let result = loop {
+            let n = {
+                let _g = guard();
+                file.read(&mut buf)
+            };
+            match n {
+                Ok(0) => break Ok(total),
+                Ok(n) => {
+                    if let Err(e) = out.write_all(&buf[..n]) {
+                        break Err(e);
+                    }
+                    total += n as u64;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => break Err(e),
+            }
+        };
+        let _g = guard();
+        drop(file);
+        result
+    }
+
+    fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
         let _g = guard();
         let mut file = self
             .client
             .open_with(encode_path(path), SmbOpenOptions::default().read(true))
             .map_err(to_io)?;
-        copy_large(&mut file, out)
+        let result = (|| {
+            file.seek(SeekFrom::Start(offset))?;
+            let mut got = 0;
+            while got < buf.len() {
+                match file.read(&mut buf[got..]) {
+                    Ok(0) => break,
+                    Ok(n) => got += n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(got)
+        })();
+        drop(file);
+        result
     }
 
     fn write_from(&mut self, path: &str, src: &mut dyn Read) -> io::Result<u64> {
+        let mut file = {
+            let _g = guard();
+            self.client
+                .open_with(
+                    encode_path(path),
+                    SmbOpenOptions::default()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o644),
+                )
+                .map_err(|e| explain(path, to_io(e)))?
+        };
+        let mut buf = vec![0u8; TRANSFER_CHUNK];
+        let mut total = 0u64;
+        let result = loop {
+            let n = match src.read(&mut buf) {
+                Ok(0) => break Ok(total),
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => break Err(e),
+            };
+            let w = {
+                let _g = guard();
+                file.write_all(&buf[..n])
+            };
+            if let Err(e) = w {
+                break Err(e);
+            }
+            total += n as u64;
+        };
         let _g = guard();
-        let mut file = self
-            .client
-            .open_with(
-                encode_path(path),
-                SmbOpenOptions::default()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(0o644),
-            )
-            .map_err(|e| explain(path, to_io(e)))?;
-        copy_large(src, &mut file)
+        drop(file);
+        result
     }
 
     fn mkdir(&mut self, path: &str) -> io::Result<()> {

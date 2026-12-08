@@ -64,6 +64,21 @@ impl RemoteFs for LocalDirRemote {
         copy_large(&mut fs::File::open(self.p(path))?, out)
     }
 
+    fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        use std::os::unix::fs::FileExt;
+        let f = fs::File::open(self.p(path))?;
+        let mut got = 0;
+        while got < buf.len() {
+            match f.read_at(&mut buf[got..], offset + got as u64) {
+                Ok(0) => break,
+                Ok(n) => got += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(got)
+    }
+
     fn write_from(&mut self, path: &str, src: &mut dyn Read) -> io::Result<u64> {
         copy_large(src, &mut fs::File::create(self.p(path))?)
     }

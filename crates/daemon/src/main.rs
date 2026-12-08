@@ -4,6 +4,7 @@
 //! passes on a blocking thread. State is exposed on the session bus for the COSMIC app.
 
 mod desktop_notify;
+mod ondemand_worker;
 mod service;
 mod worker;
 
@@ -12,7 +13,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use nas_sync_core::config::Config;
+use nas_sync_core::config::{Config, SyncMode};
 use nas_sync_core::ipc::{self, PairStatus};
 use nas_sync_core::state::StateDb;
 use tokio::sync::Notify;
@@ -71,9 +72,22 @@ impl Shared {
                     if let Ok(db) = StateDb::open_default() {
                         let _ = db.clear_pair(id);
                     }
+                    // Downloaded copies belong to the old location.
+                    if let Ok(dir) = ondemand_worker::cache_dir_of(id) {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
                 }
             }
         }
+
+        // Downloaded copies of pairs that are gone or no longer on-demand.
+        let on_demand: Vec<Uuid> = config
+            .pairs
+            .iter()
+            .filter(|p| matches!(p.mode, SyncMode::OnDemand { .. }))
+            .map(|p| p.id)
+            .collect();
+        ondemand_worker::remove_unused_caches(&on_demand);
 
         // Forget state of pairs that no longer exist.
         let known: Vec<Uuid> = config.pairs.iter().map(|p| p.id).collect();
