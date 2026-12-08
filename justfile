@@ -29,6 +29,7 @@ install: build-release
     install -Dm755 target/release/cosmic-ext-nas-folder-sync {{bindir}}/cosmic-ext-nas-folder-sync
     install -Dm644 res/{{app_id}}.desktop {{datadir}}/applications/{{app_id}}.desktop
     install -Dm644 res/icons/{{app_id}}.svg {{datadir}}/icons/hicolor/scalable/apps/{{app_id}}.svg
+    install -Dm644 res/icons/{{app_id}}-symbolic.svg {{datadir}}/icons/hicolor/symbolic/apps/{{app_id}}-symbolic.svg
     install -d {{datadir}}/dbus-1/services {{systemd_user_dir}}
     sed 's|@bindir@|{{bindir}}|' res/{{app_id}}.Daemon.service > {{datadir}}/dbus-1/services/{{app_id}}.Daemon.service
     sed 's|@bindir@|{{bindir}}|' res/nas-folder-syncd.service > {{systemd_user_dir}}/nas-folder-syncd.service
@@ -41,6 +42,7 @@ uninstall:
     rm -f {{bindir}}/nas-folder-syncd {{bindir}}/cosmic-ext-nas-folder-sync
     rm -f {{datadir}}/applications/{{app_id}}.desktop
     rm -f {{datadir}}/icons/hicolor/scalable/apps/{{app_id}}.svg
+    rm -f {{datadir}}/icons/hicolor/symbolic/apps/{{app_id}}-symbolic.svg
     rm -f {{datadir}}/dbus-1/services/{{app_id}}.Daemon.service
     rm -f {{systemd_user_dir}}/nas-folder-syncd.service
     -systemctl --user daemon-reload

@@ -1,16 +1,44 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- NAS Folder Sync: a NAS unit behind a folder, with sync arrows. -->
   <defs>
-    <linearGradient id="f" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#63b3ed"/>
-      <stop offset="1" stop-color="#3182ce"/>
+    <linearGradient id="nas" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5a6678"/>
+      <stop offset="1" stop-color="#333c4a"/>
     </linearGradient>
+    <linearGradient id="back" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f80c8"/>
+      <stop offset="1" stop-color="#215f9a"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6cc0f5"/>
+      <stop offset="1" stop-color="#3a8fd9"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#000" flood-opacity="0.25"/>
+    </filter>
   </defs>
-  <path d="M12 30a8 8 0 0 1 8-8h28l10 10h50a8 8 0 0 1 8 8v58a8 8 0 0 1-8 8H20a8 8 0 0 1-8-8z" fill="url(#f)"/>
-  <rect x="12" y="42" width="104" height="64" rx="8" fill="#4299e1"/>
+
+  <!-- NAS unit -->
+  <g filter="url(#shadow)">
+    <rect x="30" y="8" width="68" height="56" rx="8" fill="url(#nas)"/>
+    <rect x="38" y="17" width="40" height="7" rx="3.5" fill="#1f252e"/>
+    <rect x="38" y="30" width="40" height="7" rx="3.5" fill="#1f252e"/>
+    <circle cx="86" cy="20.5" r="3.5" fill="#48d597"/>
+    <circle cx="86" cy="33.5" r="3.5" fill="#48d597"/>
+  </g>
+
+  <!-- Folder -->
+  <g filter="url(#shadow)">
+    <path d="M10 46a9 9 0 0 1 9-9h26a6 6 0 0 1 4.6 2.2L55 46h54a9 9 0 0 1 9 9v52a9 9 0 0 1-9 9H19a9 9 0 0 1-9-9z" fill="url(#back)"/>
+    <rect x="10" y="54" width="108" height="62" rx="9" fill="url(#front)"/>
+    <rect x="10" y="54" width="108" height="3" rx="1.5" fill="#fff" opacity="0.35"/>
+  </g>
+
+  <!-- Sync arrows -->
   <g fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M44 70a20 20 0 0 1 34-14l6 6"/>
-    <path d="M84 50v12H72"/>
-    <path d="M84 80a20 20 0 0 1-34 14l-6-6"/>
-    <path d="M44 100V88h12"/>
+    <path d="M47 82a17 17 0 0 1 29-11l4 4"/>
+    <path d="M81 63v12H69"/>
+    <path d="M81 89a17 17 0 0 1-29 11l-4-4"/>
+    <path d="M47 108V96h12"/>
   </g>
 </svg>
